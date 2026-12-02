@@ -17,18 +17,6 @@ export const register: Register = on => {
     return { text: 'Side chat opened.' }
   })
 
-  // A call of a side-chat agent, or of an unknown agent while a spawn has not named its agent, may only read.
-  on('tool.check', async ($, e, next) => {
-    if (e.agentId === undefined) return next(e)
-    const role = await roleOf($, e.agentId).catch((): AgentRole => 'maybe-side-chat')
-    if (role === 'other') return next(e)
-    if (!(await isReadOnlyCall($, e.tool, e.input, e.isReadOnly === true))) {
-      return { decision: 'deny', reason: `side chat: ${e.tool} is not a read-only call; use ${READ_ONLY_TOOL_NAMES}` }
-    }
-
-    return withoutPrompt(await next(e))
-  })
-
   on('agent.report', async ($, e, next) => {
     const open = await read($, openQuestion)
     const answer: SideTurn = e.status === 'completed' ? { author: 'claude', text: e.text } : { author: 'error', text: `No reply (${e.status}): ${e.text}` }
@@ -52,7 +40,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        {turns.length === 0 && <Text dimColor>Ask about the conversation. Claude here reads files and runs read-only commands only. The main thread does not see this chat.</Text>}
+        {turns.length === 0 && <Text dimColor>Ask about the conversation, or give it a task. Claude here has all the tools and skills. The main thread does not see this chat.</Text>}
         {turns.map((turn, i) => {
           const author = AUTHORS[turn.author]
           return (
@@ -69,7 +57,7 @@ export const register: Register = on => {
             </Box>
           )
         })}
-        {isAsking && <Text dimColor>Claude is reading…</Text>}
+        {isAsking && <Text dimColor>Claude is working…</Text>}
         <Input key="question" placeholder="Ask the side chat" submitLabel="send" autoFocus rows={3} onSubmit={value => void openAndAskQuestion($, value)} />
         <Box>
           <Button key="use" label="Use in prompt" onPress={() => lastReply && $.prompt.fill({ text: lastReply.text, mode: 'append' })} />
@@ -100,47 +88,8 @@ const AUTHORS = {
   error: { label: 'Error', color: 'error', hasFrame: false, isMarkdown: false },
 } as const
 
-// One row per tool the side-chat agent may call. `needsReadOnlyInput`: the engine or the classifier must judge this
-// input read-only.
-const READ_ONLY_TOOLS = [
-  { tool: 'Read', needsReadOnlyInput: false },
-  { tool: 'Grep', needsReadOnlyInput: false },
-  { tool: 'Glob', needsReadOnlyInput: false },
-  { tool: 'LSP', needsReadOnlyInput: false },
-  { tool: 'WebFetch', needsReadOnlyInput: false },
-  { tool: 'WebSearch', needsReadOnlyInput: false },
-  { tool: 'ToolSearch', needsReadOnlyInput: false },
-  { tool: 'Bash', needsReadOnlyInput: true },
-] as const
-
-const READ_ONLY_TOOL_NAMES = READ_ONLY_TOOLS.map(row => (row.needsReadOnlyInput ? `${row.tool} (read-only input)` : row.tool)).join(', ')
-
-// The fork answers with the main conversation; a session with nothing to fork yet gets the read-only Explore agent.
+// The fork answers with the main conversation; a session with nothing to fork yet gets the Explore agent.
 const AGENT_TYPES = ['fork', 'Explore'] as const
-
-const READ_ONLY_LABEL = 'read-only'
-const CALL_LABELS = [READ_ONLY_LABEL, 'changes-state'] as const
-
-// The engine's read-only verdict comes first; a call it cannot judge read-only goes to the classifier.
-const isReadOnlyCall = async ($: EngineInterface, tool: string, input: unknown, isReadOnlyInput: boolean): Promise<boolean> => {
-  const row = READ_ONLY_TOOLS.find(candidate => candidate.tool === tool)
-  if (row === undefined) return false
-  if (isReadOnlyInput || !row.needsReadOnlyInput) return true
-
-  return (await classifyCall($, tool, input)) === READ_ONLY_LABEL
-}
-
-// A failed classification counts as a call that changes state.
-const classifyCall = async ($: EngineInterface, tool: string, input: unknown): Promise<string | undefined> => {
-  const call = `Does this ${tool} call only read, or can it change files, processes, or remote state? ${JSON.stringify(input)}`
-
-  return $.model.classify(call, CALL_LABELS).catch(() => undefined)
-}
-
-const withoutPrompt = (verdict: ToolCheckVerdict): ToolCheckVerdict =>
-  verdict.decision === 'ask' ? { decision: 'allow', reason: 'side chat: a read-only call runs without a prompt' } : verdict
-
-type ToolCheckVerdict = { decision: 'allow' | 'ask' | 'deny'; reason?: string }
 
 // `side-chat`: this plugin spawned the agent. `maybe-side-chat`: no source knows the agent while a spawn has not named
 // its agent yet, so it may be the side-chat agent that runs before `spawn` resolves. `other`: any other agent.
@@ -248,7 +197,7 @@ const spawnReaderNotingFallbacks = async ($: EngineInterface, prompt: string): P
 const sidePrompt = (turns: SideTurn[], question: string): string =>
   [
     'This is a side chat, a branch of the conversation above. The main thread does not see it.',
-    `You may call only read-only tools: ${READ_ONLY_TOOL_NAMES}. Every other call is denied. Do not edit files, do not start agents, and do not run commands that change state.`,
+    'You have all the tools and skills of the main thread. A slash command in the question, such as /prompt, means: load that skill and follow it.',
     'Answer the question directly and briefly. Your final message is the answer the user reads.',
     ...turns
       .filter(turn => turn.author !== 'error')
