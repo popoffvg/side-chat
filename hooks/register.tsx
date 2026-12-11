@@ -2,6 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { SideTurn } from '../types'
+import { fitTables } from './fit-tables'
+import type { AnswerPart } from './fit-tables'
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -37,6 +39,9 @@ export const register: Register = on => {
     const [turns, question] = await Promise.all([read($, thread), read($, openQuestion)])
     const isAsking = question !== null
     const lastReply = turns.findLast(turn => turn.author === 'claude')
+    const answerColumns = e.props.bodyColumns - FRAME_COLUMNS
+    // Wide tables are redrawn on the terminal only; the other surfaces draw the answer's Markdown as it is.
+    const partsOf = (text: string): AnswerPart[] => (e.surface === 'terminal' ? fitTables(text, answerColumns) : [{ markdown: text }])
 
     return (
       <Box flexDirection="column">
@@ -53,7 +58,19 @@ export const register: Register = on => {
               borderColor={author.color}
             >
               <Text bold color={author.color}>{author.label}</Text>
-              {author.isMarkdown ? <Markdown text={turn.text} /> : <Text>{turn.text}</Text>}
+              {author.isMarkdown
+                ? partsOf(turn.text).map((part, j, parts) =>
+                    'markdown' in part ? (
+                      <Markdown key={`turn-${i}-${j}`} text={part.markdown} />
+                    ) : (
+                      <Box key={`turn-${i}-${j}`} flexDirection="column" marginTop={j > 0 ? 1 : 0} marginBottom={j < parts.length - 1 && 'markdown' in parts[j + 1]! ? 1 : 0}>
+                        <Text>{part.top}</Text>
+                        <Text bold>{part.head}</Text>
+                        <Text>{part.body}</Text>
+                      </Box>
+                    ),
+                  )
+                : <Text>{turn.text}</Text>}
             </Box>
           )
         })}
@@ -80,6 +97,9 @@ const openQuestion = atom({ plugin: 'side-chat', key: 'openQuestion' } as const,
 const earlyAnswers = atom({ plugin: 'side-chat', key: 'earlyAnswers' } as const, {})
 // The ids of the agents this plugin spawned in this session; the agent list may drop an agent that has ended.
 const spawnedAgents = atom({ plugin: 'side-chat', key: 'spawnedAgents' } as const, [])
+
+// The columns a framed turn's border and padding take from the pane's body.
+const FRAME_COLUMNS = 4
 
 // One row per author of a turn: the header, its color, whether a box frames the turn, and whether the text is markdown.
 const AUTHORS = {
